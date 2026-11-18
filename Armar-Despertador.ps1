@@ -1,36 +1,36 @@
 param(
     [Parameter(Mandatory)]
     [DateTimeOffset]$Horario,
+    [ValidateRange(1, 100)]
+    [int]$Volume = 100,
     [switch]$ManterAcordado
 )
 
 $ErrorActionPreference = 'Stop'
-$executavel = Join-Path $PSScriptRoot 'Despertador.exe'
+$executavel = Join-Path $PSScriptRoot 'CLOCK.exe'
 if ($Horario -le [DateTimeOffset]::Now) {
     throw 'Escolha um horario futuro.'
 }
-$fonte = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'Despertador.cs')
+$fontes = 'Despertador.cs', 'Agendamento.cs', 'Configurador.cs', 'Sons.cs' | ForEach-Object {
+    Get-Item -LiteralPath (Join-Path $PSScriptRoot $_)
+}
 $compilado = Get-Item -LiteralPath $executavel -ErrorAction SilentlyContinue
-if (!$compilado -or $compilado.LastWriteTimeUtc -lt $fonte.LastWriteTimeUtc) {
+if (!$compilado -or ($fontes | Where-Object LastWriteTimeUtc -gt $compilado.LastWriteTimeUtc)) {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     & $compiler /nologo /codepage:65001 /target:winexe /reference:System.Windows.Forms.dll `
-        /reference:System.Drawing.dll "/out:$executavel" $fonte.FullName
+        /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll "/out:$executavel" $fontes.FullName
     if ($LASTEXITCODE -ne 0) {
         throw 'Falha ao compilar o despertador.'
     }
 }
 
-$usuario = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$principal = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive
-$acao = New-ScheduledTaskAction -Execute $executavel -WorkingDirectory $PSScriptRoot
-$gatilho = New-ScheduledTaskTrigger -Once -At $Horario.LocalDateTime
-$opcoes = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable `
-    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-
-Register-ScheduledTask -TaskName 'CLOCK - Despertador' -Action $acao -Trigger $gatilho `
-    -Settings $opcoes -Principal $principal -Force | Out-Null
+$inicio = $Horario.ToString("yyyy-MM-dd'T'HH:mm:sszzz", [cultureinfo]::InvariantCulture)
+$processo = Start-Process -FilePath $executavel -ArgumentList @('--agendar', $Volume, $inicio) -WindowStyle Hidden -PassThru -Wait
+if ($processo.ExitCode -ne 0) {
+    throw 'Falha ao armar o despertador. Veja despertador.log.'
+}
 if ($ManterAcordado) {
-    Start-Process -FilePath $executavel -ArgumentList @('--aguardar', $Horario.ToString('o')) -WindowStyle Hidden
+    Start-Process -FilePath $executavel -ArgumentList '--reserva' -WindowStyle Hidden
 }
 
 $tarefa = Get-ScheduledTask -TaskName 'CLOCK - Despertador'

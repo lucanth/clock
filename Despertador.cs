@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
@@ -30,13 +31,13 @@ internal sealed class Despertador : ApplicationContext
 
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Timer timer = new Timer { Interval = 250 };
-    private readonly SoundPlayer player = new SoundPlayer();
+    private readonly Sons player = new Sons();
     private readonly Form form = new Form();
     private readonly Label title = new Label();
     private readonly Button stop = new Button();
     private readonly bool test;
-    private readonly bool keepAwakeUntilAlarm;
     private readonly DateTimeOffset startAt;
+    private readonly int volume;
     private readonly TimeSpan soundInterval;
     private readonly TimeSpan idleLimit;
     private readonly TimeSpan watchDuration;
@@ -53,11 +54,11 @@ internal sealed class Despertador : ApplicationContext
     private bool exiting;
     private bool unavailableSoundLogged;
 
-    private Despertador(bool test, DateTimeOffset startAt, bool keepAwakeUntilAlarm)
+    private Despertador(bool test, DateTimeOffset startAt, int volume)
     {
         this.test = test;
         this.startAt = startAt;
-        this.keepAwakeUntilAlarm = keepAwakeUntilAlarm;
+        this.volume = volume;
         soundInterval = test ? TimeSpan.FromSeconds(2) : TimeSpan.FromMinutes(5);
         idleLimit = test ? TimeSpan.FromSeconds(3) : TimeSpan.FromMinutes(15);
         watchDuration = test ? TimeSpan.FromSeconds(9) : TimeSpan.FromMinutes(30);
@@ -69,26 +70,67 @@ internal sealed class Despertador : ApplicationContext
     [STAThread]
     private static int Main(string[] args)
     {
-        bool test = args.Length == 1 && args[0] == "--test";
-        bool wait = args.Length == 2 && args[0] == "--aguardar";
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        try
+        {
+            if (args.Length == 1 && args[0] == "--configurar")
+            {
+                using (var configurador = new Configurador(Agendamento.NomeTarefa))
+                    Application.Run(configurador);
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--reserva")
+                return AguardarEmReserva();
+            return Executar(args);
+        }
+        catch (Exception erro)
+        {
+            if (args.Length == 1 && args[0] == "--configurar")
+                MessageBox.Show(erro.Message, "Configurar despertador", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else
+                File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "despertador.log"),
+                    DateTimeOffset.Now.ToString("o") + " " + erro + Environment.NewLine);
+            return 1;
+        }
+    }
+
+    private static int Executar(string[] args)
+    {
+        bool test = (args.Length == 1 || args.Length == 2) && args[0] == "--test";
+        bool agendar = args.Length == 3 && args[0] == "--agendar";
+        bool agendado = args.Length == 3 && args[0] == "--alarme";
         DateTimeOffset startAt = DateTimeOffset.Now;
-        if (wait && !DateTimeOffset.TryParseExact(args[1], "o",
-            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out startAt))
+        int volume = Sons.DefaultVolume;
+        if (test && args.Length == 2 && !Agendamento.VolumeValido(args[1], out volume))
             return 2;
-        if (args.Length != 0 && !test && !wait)
+        if (agendar || agendado)
+        {
+            if (!Agendamento.VolumeValido(args[1], out volume) ||
+                !DateTimeOffset.TryParseExact(args[2], Agendamento.Formato, CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out startAt))
+                return 2;
+        }
+        else if (args.Length != 0 && !test)
             return 2;
 
+        if (agendar)
+        {
+            new Agendamento(startAt, volume).Armar(Agendamento.NomeTarefa);
+            return 0;
+        }
+
         var mutexName = test ? @"Local\CLOCK.Despertador.Teste" : @"Local\CLOCK.Despertador";
+        if (agendado)
+            mutexName += "." + startAt.UtcDateTime.Ticks;
         bool firstInstance;
         using (var mutex = new System.Threading.Mutex(true, mutexName, out firstInstance))
         {
             if (!firstInstance)
                 return 0;
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-            using (var alarm = new Despertador(test, startAt, wait))
+            using (var alarm = new Despertador(test, startAt, volume))
             {
                 try
                 {
@@ -105,6 +147,36 @@ internal sealed class Despertador : ApplicationContext
                     alarm.player.Stop();
                     SetThreadExecutionState(Continuous);
                 }
+            }
+        }
+    }
+
+    private static int AguardarEmReserva()
+    {
+        bool primeira;
+        using (var mutex = new System.Threading.Mutex(true, @"Local\CLOCK.Despertador.Reserva", out primeira))
+        {
+            if (!primeira)
+                return 0;
+            SetThreadExecutionState(Continuous | SystemRequired);
+            try
+            {
+                while (true)
+                {
+                    Agendamento agendamento = Agendamento.Ler(Agendamento.NomeTarefa);
+                    if (agendamento == null)
+                        return 0;
+                    if (DateTimeOffset.Now >= agendamento.Horario.AddSeconds(8))
+                    {
+                        using (Process.Start(Application.ExecutablePath, agendamento.Argumentos())) { }
+                        return 0;
+                    }
+                    System.Threading.Thread.Sleep(2000);
+                }
+            }
+            finally
+            {
+                SetThreadExecutionState(Continuous);
             }
         }
     }
@@ -147,11 +219,6 @@ internal sealed class Despertador : ApplicationContext
 
     private void Run()
     {
-        if (keepAwakeUntilAlarm && DateTimeOffset.Now < startAt)
-        {
-            SetPowerRequest(Continuous | SystemRequired);
-            Log("Aguardando o horário com o PC acordado: " + startAt.ToString("o"));
-        }
         timer.Start();
         Application.Run(this);
     }
@@ -167,6 +234,7 @@ internal sealed class Despertador : ApplicationContext
         PostMessage(form.Handle, 0x0112, new IntPtr(0xF170), new IntPtr(-1));
         form.Activate();
         Log(returned ? "Alarme reativado por inatividade." : "Alarme iniciado.");
+        Log("Volume configurado: " + volume + "%.");
         UpdateSound(TimeSpan.Zero);
     }
 
@@ -239,7 +307,7 @@ internal sealed class Despertador : ApplicationContext
 
     private void UpdateSound(TimeSpan elapsed)
     {
-        int sound = (int)(elapsed.Ticks / soundInterval.Ticks % 10);
+        int sound = (int)(elapsed.Ticks / soundInterval.Ticks % Sons.Count);
         int seconds = test ? 2 : 15;
         bool audible = elapsed.TotalSeconds % seconds < seconds * 0.8;
         if (sound != currentSound)
@@ -247,15 +315,12 @@ internal sealed class Despertador : ApplicationContext
             player.Stop();
             playing = false;
             currentSound = sound;
-            player.SoundLocation = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Media",
-                string.Format("Alarm{0:00}.wav", sound + 1));
             try
             {
-                player.Load();
+                player.Load(sound, volume);
                 soundChanges++;
                 unavailableSoundLogged = false;
-                Log("Som: " + Path.GetFileName(player.SoundLocation));
+                Log("Som: " + Sons.Name(sound));
             }
             catch (Exception error)
             {
@@ -269,7 +334,7 @@ internal sealed class Despertador : ApplicationContext
             if (unavailableSoundLogged)
                 SystemSounds.Exclamation.Play();
             else
-                player.PlayLooping();
+                player.Play(true);
             playing = true;
         }
         else if (!audible && playing)
