@@ -18,9 +18,13 @@ internal sealed class Sons : IDisposable
     public void Load(int index, int volume)
     {
         string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Media", Name(index));
+        Load(path, volume);
+    }
+
+    public void Load(string path, int volume)
+    {
         byte[] wave = File.ReadAllBytes(path);
-        if (volume != DefaultVolume)
-            ScaleSamples(wave, volume);
+        ScaleSamples(wave, volume);
 
         Stop();
         player.Stream = null;

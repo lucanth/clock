@@ -11,7 +11,7 @@ $executavel = Join-Path $PSScriptRoot 'CLOCK.exe'
 if ($Horario -le [DateTimeOffset]::Now) {
     throw 'Escolha um horario futuro.'
 }
-$fontes = 'Despertador.cs', 'Agendamento.cs', 'Configurador.cs', 'Sons.cs' | ForEach-Object {
+$fontes = 'Despertador.cs', 'Agendamento.cs', 'Configurador.cs', 'Sons.cs', 'Preferencias.cs', 'Visual.cs' | ForEach-Object {
     Get-Item -LiteralPath (Join-Path $PSScriptRoot $_)
 }
 $compilado = Get-Item -LiteralPath $executavel -ErrorAction SilentlyContinue

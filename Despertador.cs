@@ -38,6 +38,16 @@ internal sealed class Despertador : ApplicationContext
     private readonly bool test;
     private readonly DateTimeOffset startAt;
     private readonly int volume;
+    private readonly Preferencias opcoes;
+    private readonly bool acompanhaTarefa;
+    private readonly Button pause = Visual.Botao("Pausar", false);
+    private readonly Button snooze = Visual.Botao("Soneca", false);
+    private readonly Label detalhe = new Label();
+    private readonly Label horaAtual = new Label();
+    private readonly Timer controle = new Timer { Interval = 1000 };
+    private bool pausado;
+    private bool pausaExterna;
+    private DateTimeOffset? sonecaAte;
     private readonly TimeSpan soundInterval;
     private readonly TimeSpan idleLimit;
     private readonly TimeSpan watchDuration;
@@ -54,17 +64,20 @@ internal sealed class Despertador : ApplicationContext
     private bool exiting;
     private bool unavailableSoundLogged;
 
-    private Despertador(bool test, DateTimeOffset startAt, int volume)
+    private Despertador(bool test, DateTimeOffset startAt, int volume, Preferencias opcoes, bool acompanhaTarefa)
     {
         this.test = test;
         this.startAt = startAt;
         this.volume = volume;
-        soundInterval = test ? TimeSpan.FromSeconds(2) : TimeSpan.FromMinutes(5);
-        idleLimit = test ? TimeSpan.FromSeconds(3) : TimeSpan.FromMinutes(15);
-        watchDuration = test ? TimeSpan.FromSeconds(9) : TimeSpan.FromMinutes(30);
+        this.opcoes = opcoes;
+        this.acompanhaTarefa = acompanhaTarefa;
+        soundInterval = test ? TimeSpan.FromSeconds(2) : TimeSpan.FromMinutes(opcoes.TrocaMinutos);
+        idleLimit = test ? TimeSpan.FromSeconds(3) : TimeSpan.FromMinutes(opcoes.InatividadeMinutos);
+        watchDuration = test ? TimeSpan.FromSeconds(9) : TimeSpan.FromMinutes(opcoes.VerificacaoMinutos);
         logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, test ? "teste.log" : "despertador.log");
         BuildWindow();
         timer.Tick += Tick;
+        controle.Tick += Controle;
     }
 
     [STAThread]
@@ -75,7 +88,7 @@ internal sealed class Despertador : ApplicationContext
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         try
         {
-            if (args.Length == 1 && args[0] == "--configurar")
+            if (args.Length == 0 || (args.Length == 1 && args[0] == "--configurar"))
             {
                 using (var configurador = new Configurador(Agendamento.NomeTarefa))
                     Application.Run(configurador);
@@ -98,6 +111,15 @@ internal sealed class Despertador : ApplicationContext
 
     private static int Executar(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--diario")
+        {
+            Agendamento diario = Agendamento.Ler(Agendamento.NomeTarefa);
+            if (diario == null || !diario.Ativo) return 0;
+            DateTime ocorrencia = DateTime.Today.Add(diario.Horario.LocalDateTime.TimeOfDay);
+            if (ocorrencia > DateTime.Now) ocorrencia = ocorrencia.AddDays(-1);
+            args = new [] { "--alarme", diario.Volume.ToString(CultureInfo.InvariantCulture),
+                new DateTimeOffset(ocorrencia).ToString(Agendamento.Formato, CultureInfo.InvariantCulture) };
+        }
         bool test = (args.Length == 1 || args.Length == 2) && args[0] == "--test";
         bool agendar = args.Length == 3 && args[0] == "--agendar";
         bool agendado = args.Length == 3 && args[0] == "--alarme";
@@ -130,7 +152,9 @@ internal sealed class Despertador : ApplicationContext
             if (!firstInstance)
                 return 0;
 
-            using (var alarm = new Despertador(test, startAt, volume))
+            Agendamento salvo = Agendamento.Ler(Agendamento.NomeTarefa);
+            Preferencias opcoes = salvo == null ? new Preferencias() : salvo.Opcoes;
+            using (var alarm = new Despertador(test, startAt, volume, opcoes, agendado))
             {
                 try
                 {
@@ -158,7 +182,6 @@ internal sealed class Despertador : ApplicationContext
         {
             if (!primeira)
                 return 0;
-            SetThreadExecutionState(Continuous | SystemRequired);
             try
             {
                 while (true)
@@ -166,9 +189,18 @@ internal sealed class Despertador : ApplicationContext
                     Agendamento agendamento = Agendamento.Ler(Agendamento.NomeTarefa);
                     if (agendamento == null)
                         return 0;
-                    if (DateTimeOffset.Now >= agendamento.Horario.AddSeconds(8))
+                    if (!agendamento.Ativo)
+                        return 0;
+                    SetThreadExecutionState(agendamento.Opcoes.ManterAcordado
+                        ? Continuous | SystemRequired : Continuous);
+                    DateTimeOffset ocorrencia = agendamento.Horario;
+                    if (agendamento.Opcoes.RepetirDiariamente && ocorrencia.Date < DateTimeOffset.Now.Date)
+                        ocorrencia = new DateTimeOffset(DateTime.Today.Add(ocorrencia.LocalDateTime.TimeOfDay));
+                    if (DateTimeOffset.Now >= ocorrencia.AddSeconds(8))
                     {
-                        using (Process.Start(Application.ExecutablePath, agendamento.Argumentos())) { }
+                        if (Agendamento.UltimaExecucao(Agendamento.NomeTarefa) < ocorrencia.LocalDateTime.AddSeconds(-2))
+                            using (Process.Start(Application.ExecutablePath, "--alarme " + agendamento.Volume + " " +
+                                ocorrencia.ToString(Agendamento.Formato, CultureInfo.InvariantCulture))) { }
                         return 0;
                     }
                     System.Threading.Thread.Sleep(2000);
@@ -185,26 +217,28 @@ internal sealed class Despertador : ApplicationContext
     {
         form.Text = test ? "CLOCK — Teste do despertador" : "CLOCK — Despertador";
         form.StartPosition = FormStartPosition.CenterScreen;
-        form.ClientSize = new Size(560, 300);
+        form.ClientSize = new Size(620, 450);
         form.FormBorderStyle = FormBorderStyle.FixedDialog;
         form.MaximizeBox = false;
         form.MinimizeBox = false;
         form.ControlBox = false;
         form.TopMost = true;
-        form.BackColor = Color.FromArgb(21, 24, 32);
-        form.ForeColor = Color.White;
-        form.AutoScaleMode = AutoScaleMode.Dpi;
-        form.FormClosing += (sender, args) => { args.Cancel = !exiting && ringing; };
+        Visual.Aplicar(form);
+        form.FormClosing += (sender, args) => { args.Cancel = !exiting; };
 
-        title.Location = new Point(20, 28);
-        title.Size = new Size(520, 90);
+        horaAtual.SetBounds(20, 25, 580, 85);
+        horaAtual.Font = new Font("Segoe UI", 48, FontStyle.Bold);
+        horaAtual.TextAlign = ContentAlignment.MiddleCenter;
+        form.Controls.Add(horaAtual);
+        title.Location = new Point(20, 122);
+        title.Size = new Size(580, 42);
         title.TextAlign = ContentAlignment.MiddleCenter;
-        title.Font = new Font("Segoe UI", 24, FontStyle.Bold);
+        title.Font = new Font("Segoe UI", 21, FontStyle.Bold);
         form.Controls.Add(title);
 
         stop.Text = "PARAR ALARME";
-        stop.Location = new Point(40, 140);
-        stop.Size = new Size(480, 115);
+        stop.Location = new Point(40, 240);
+        stop.Size = new Size(540, 104);
         stop.Font = new Font("Segoe UI", 24, FontStyle.Bold);
         stop.FlatStyle = FlatStyle.Flat;
         stop.FlatAppearance.BorderSize = 0;
@@ -215,11 +249,34 @@ internal sealed class Despertador : ApplicationContext
         stop.Cursor = Cursors.Hand;
         stop.Click += StopAlarm;
         form.Controls.Add(stop);
+        detalhe.SetBounds(30, 180, 560, 42);
+        detalhe.ForeColor = Visual.Suave;
+        detalhe.TextAlign = ContentAlignment.MiddleCenter;
+        form.Controls.Add(detalhe);
+        pause.SetBounds(40, 370, 260, 46);
+        snooze.SetBounds(320, 370, 260, 46);
+        snooze.Text = "Soneca · " + opcoes.SonecaMinutos + " min";
+        pause.Click += (s,e) => {
+            sonecaAte = null;
+            if (acompanhaTarefa && pausaExterna)
+            {
+                Agendamento.Pausar(Agendamento.NomeTarefa, false);
+                pausaExterna = false;
+            }
+            DefinirPausa(!pausado);
+        };
+        snooze.Click += (s,e) => {
+            sonecaAte = DateTimeOffset.Now.AddMinutes(opcoes.SonecaMinutos);
+            DefinirPausa(true);
+        };
+        form.Controls.Add(pause);
+        form.Controls.Add(snooze);
     }
 
     private void Run()
     {
         timer.Start();
+        controle.Start();
         Application.Run(this);
     }
 
@@ -240,6 +297,10 @@ internal sealed class Despertador : ApplicationContext
 
     private void StopAlarm(object sender, EventArgs args)
     {
+        pausado = false;
+        pausaExterna = false;
+        sonecaAte = null;
+        clock.Start();
         player.Stop();
         playing = false;
         ringing = false;
@@ -252,6 +313,12 @@ internal sealed class Despertador : ApplicationContext
         }
 
         firstStop = clock.Elapsed;
+        if (!opcoes.Protecao && !test)
+        {
+            Log("Alarme encerrado com proteção desativada.");
+            Finish();
+            return;
+        }
         watching = true;
         SetPowerRequest(Continuous | SystemRequired);
         Log("Primeiro toque encerrado pelo botão. Monitorando inatividade.");
@@ -259,6 +326,8 @@ internal sealed class Despertador : ApplicationContext
 
     private void Tick(object sender, EventArgs args)
     {
+        if (pausado)
+            return;
         if (!started)
         {
             if (DateTimeOffset.Now < startAt)
@@ -271,7 +340,8 @@ internal sealed class Despertador : ApplicationContext
         {
             TimeSpan elapsed = clock.Elapsed - ringStarted;
             UpdateSound(elapsed);
-            if (test && (returned || elapsed >= TimeSpan.FromSeconds(3)) && soundChanges >= 2)
+            if (test && (returned || elapsed >= TimeSpan.FromSeconds(3)) &&
+                (soundChanges >= 2 || opcoes.Arquivos.Length == 1))
                 stop.PerformClick();
             return;
         }
@@ -305,11 +375,56 @@ internal sealed class Despertador : ApplicationContext
         return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - input.Tick));
     }
 
+    private void DefinirPausa(bool valor)
+    {
+        pausado = valor;
+        pause.Text = valor ? "Retomar" : "Pausar";
+        if (valor)
+        {
+            clock.Stop();
+            player.Stop();
+            playing = false;
+            SetPowerRequest(Continuous | SystemRequired);
+        }
+        else
+        {
+            clock.Start();
+            if (ringing) SetPowerRequest(Continuous | SystemRequired | DisplayRequired);
+        }
+        Log(valor ? "Alarme pausado." : "Alarme retomado.");
+    }
+
+    private void Controle(object sender, EventArgs args)
+    {
+        horaAtual.Text = DateTime.Now.ToString("HH:mm:ss");
+        if (acompanhaTarefa)
+        {
+            Agendamento atual = Agendamento.Ler(Agendamento.NomeTarefa);
+            bool pausaPainel = atual != null && !atual.Ativo;
+            if (pausaPainel != pausaExterna)
+            {
+                pausaExterna = pausaPainel;
+                sonecaAte = null;
+                DefinirPausa(pausaPainel);
+            }
+            snooze.Enabled = !pausaExterna;
+        }
+        if (sonecaAte.HasValue && DateTimeOffset.Now >= sonecaAte.Value)
+        {
+            sonecaAte = null;
+            DefinirPausa(false);
+        }
+        detalhe.Text = sonecaAte.HasValue ? "Retoma às " + sonecaAte.Value.ToString("HH:mm") :
+            pausado ? "Pausado · clique em Retomar para continuar" :
+            currentSound >= 0 ? Path.GetFileName(opcoes.Arquivos[currentSound]) + " · volume " + volume + "%" : "";
+    }
+
     private void UpdateSound(TimeSpan elapsed)
     {
-        int sound = (int)(elapsed.Ticks / soundInterval.Ticks % Sons.Count);
-        int seconds = test ? 2 : 15;
-        bool audible = elapsed.TotalSeconds % seconds < seconds * 0.8;
+        int sound = (int)(elapsed.Ticks / soundInterval.Ticks % opcoes.Arquivos.Length);
+        int seconds = test ? 2 : opcoes.SomSegundos + opcoes.SilencioSegundos;
+        bool audible = test ? elapsed.TotalSeconds % seconds < 1.6 :
+            elapsed.TotalSeconds % seconds < opcoes.SomSegundos;
         if (sound != currentSound)
         {
             player.Stop();
@@ -317,10 +432,10 @@ internal sealed class Despertador : ApplicationContext
             currentSound = sound;
             try
             {
-                player.Load(sound, volume);
+                player.Load(opcoes.Arquivos[sound], volume);
                 soundChanges++;
                 unavailableSoundLogged = false;
-                Log("Som: " + Sons.Name(sound));
+                Log("Som: " + Path.GetFileName(opcoes.Arquivos[sound]));
             }
             catch (Exception error)
             {
@@ -354,6 +469,7 @@ internal sealed class Despertador : ApplicationContext
     {
         exiting = true;
         timer.Stop();
+        controle.Stop();
         form.Close();
         ExitThread();
     }
@@ -368,6 +484,7 @@ internal sealed class Despertador : ApplicationContext
         if (disposing)
         {
             timer.Dispose();
+            controle.Dispose();
             player.Dispose();
             form.Dispose();
         }
