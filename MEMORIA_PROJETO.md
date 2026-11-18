@@ -1,0 +1,3 @@
+# Memória do projeto
+
+18/11/2026 — Instala despertador das 07h com reativação por inatividade
