@@ -34,7 +34,7 @@ internal sealed class Despertador : ApplicationContext
     private readonly Sons player = new Sons();
     private readonly Form form = new Form();
     private readonly Label title = new Label();
-    private readonly Button stop = new Button();
+    private readonly Button stop = Visual.Botao("Parar alarme", true);
     private readonly bool test;
     private readonly DateTimeOffset startAt;
     private readonly int volume;
@@ -216,45 +216,49 @@ internal sealed class Despertador : ApplicationContext
     private void BuildWindow()
     {
         form.Text = test ? "CLOCK — Teste do despertador" : "CLOCK — Despertador";
-        form.StartPosition = FormStartPosition.CenterScreen;
-        form.ClientSize = new Size(620, 450);
-        form.FormBorderStyle = FormBorderStyle.FixedDialog;
-        form.MaximizeBox = false;
+        Visual.Aplicar(form);
+        form.ClientSize = new Size(576, 408);
+        form.MinimumSize = new Size(448, 392);
         form.MinimizeBox = false;
         form.ControlBox = false;
         form.TopMost = true;
-        Visual.Aplicar(form);
         form.FormClosing += (sender, args) => { args.Cancel = !exiting; };
 
-        horaAtual.SetBounds(20, 25, 580, 85);
-        horaAtual.Font = new Font("Segoe UI", 48, FontStyle.Bold);
-        horaAtual.TextAlign = ContentAlignment.MiddleCenter;
-        form.Controls.Add(horaAtual);
-        title.Location = new Point(20, 122);
-        title.Size = new Size(580, 42);
-        title.TextAlign = ContentAlignment.MiddleCenter;
-        title.Font = new Font("Segoe UI", 21, FontStyle.Bold);
-        form.Controls.Add(title);
-
-        stop.Text = "PARAR ALARME";
-        stop.Location = new Point(40, 240);
-        stop.Size = new Size(540, 104);
-        stop.Font = new Font("Segoe UI", 24, FontStyle.Bold);
-        stop.FlatStyle = FlatStyle.Flat;
-        stop.FlatAppearance.BorderSize = 0;
-        stop.FlatAppearance.MouseOverBackColor = Color.FromArgb(170, 25, 38);
-        stop.FlatAppearance.MouseDownBackColor = Color.FromArgb(143, 20, 32);
-        stop.BackColor = Color.FromArgb(195, 28, 45);
-        stop.ForeColor = Color.White;
-        stop.Cursor = Cursors.Hand;
-        stop.Click += StopAlarm;
-        form.Controls.Add(stop);
-        detalhe.SetBounds(30, 180, 560, 42);
+        var raiz = Visual.Grade(100);
+        raiz.AutoSize = false;
+        raiz.Dock = DockStyle.Fill;
+        raiz.AutoScroll = true;
+        raiz.Padding = new Padding(24);
+        form.Controls.Add(raiz);
+        title.Font = Visual.Fonte(14, true);
+        horaAtual.Font = Visual.Fonte(48, true);
         detalhe.ForeColor = Visual.Suave;
-        detalhe.TextAlign = ContentAlignment.MiddleCenter;
-        form.Controls.Add(detalhe);
-        pause.SetBounds(40, 370, 260, 46);
-        snooze.SetBounds(320, 370, 260, 46);
+        detalhe.UseMnemonic = false;
+        detalhe.AutoEllipsis = true;
+        foreach (Label item in new [] { title, horaAtual, detalhe })
+        {
+            item.TextAlign = ContentAlignment.MiddleCenter;
+            item.Dock = DockStyle.Fill;
+            item.Margin = Padding.Empty;
+            item.MinimumSize = new Size(0, item == horaAtual ? 96 : 40);
+            Visual.Linha(raiz, item);
+        }
+        raiz.RowStyles[1] = new RowStyle(SizeType.Percent, 100);
+        stop.Dock = DockStyle.Fill;
+        stop.MinimumSize = new Size(0, 80);
+        stop.Margin = new Padding(0, 16, 0, 16);
+        stop.Font = Visual.Fonte(20, true);
+        stop.BackColor = stop.FlatAppearance.BorderColor = Visual.Vermelho;
+        stop.FlatAppearance.MouseOverBackColor = Color.FromArgb(156, 24, 39);
+        stop.FlatAppearance.MouseDownBackColor = Color.FromArgb(134, 18, 30);
+        stop.Click += StopAlarm;
+        Visual.Linha(raiz, stop);
+        var opcoesToque = Visual.Grade(50, 50);
+        pause.Dock = snooze.Dock = DockStyle.Fill;
+        pause.Margin = new Padding(0, 0, 8, 0);
+        snooze.Margin = new Padding(8, 0, 0, 0);
+        Visual.Linha(opcoesToque, pause, snooze);
+        Visual.Linha(raiz, opcoesToque);
         snooze.Text = "Soneca · " + opcoes.SonecaMinutos + " min";
         pause.Click += (s,e) => {
             sonecaAte = null;
@@ -269,8 +273,7 @@ internal sealed class Despertador : ApplicationContext
             sonecaAte = DateTimeOffset.Now.AddMinutes(opcoes.SonecaMinutos);
             DefinirPausa(true);
         };
-        form.Controls.Add(pause);
-        form.Controls.Add(snooze);
+        form.ResumeLayout(true);
     }
 
     private void Run()
@@ -286,7 +289,9 @@ internal sealed class Despertador : ApplicationContext
         currentSound = -1;
         ringing = true;
         SetPowerRequest(Continuous | SystemRequired | DisplayRequired);
-        title.Text = test ? "Teste do despertador" : returned ? "Hora de levantar" : "Bom dia!";
+        horaAtual.Text = DateTime.Now.ToString("HH:mm:ss");
+        title.Text = test ? "Teste do despertador" : returned ? "Alarme por inatividade" : "Hora de levantar";
+        stop.Text = returned ? "Encerrar alarme" : "Parar alarme";
         form.Show();
         PostMessage(form.Handle, 0x0112, new IntPtr(0xF170), new IntPtr(-1));
         form.Activate();
@@ -416,7 +421,7 @@ internal sealed class Despertador : ApplicationContext
         }
         detalhe.Text = sonecaAte.HasValue ? "Retoma às " + sonecaAte.Value.ToString("HH:mm") :
             pausado ? "Pausado · clique em Retomar para continuar" :
-            currentSound >= 0 ? Path.GetFileName(opcoes.Arquivos[currentSound]) + " · volume " + volume + "%" : "";
+            currentSound >= 0 ? "Volume " + volume + "% · " + Path.GetFileName(opcoes.Arquivos[currentSound]) : "";
     }
 
     private void UpdateSound(TimeSpan elapsed)
@@ -491,3 +496,4 @@ internal sealed class Despertador : ApplicationContext
         base.Dispose(disposing);
     }
 }
+

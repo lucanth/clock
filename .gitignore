@@ -1,5 +1,7 @@
-/Despertador.exe
-/CLOCK.exe
-/CLOCK.novo.exe
-/*.lnk
-/*.log
+dist/
+*.exe
+*.log
+*.lnk
+ESTADO_ATUAL.md
+MEMORIA_PROJETO.md
+CONTINUAR.md
